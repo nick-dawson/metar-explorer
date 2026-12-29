@@ -1,0 +1,585 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>METAR Explorer</title>
+<meta name="description" content="Look up US METARs by city or ICAO: 24-hour trends, ceilings and TAF.">
+<style>
+:root {
+  color-scheme: light dark;
+  --page: #f4f6f8; --card: #ffffff; --ink: #191919; --ink2: #5c6166;
+  --grid: #e7e7e7; --axis: #c2c2c2; --line: rgba(11,11,11,.12);
+  --blue: #257de0; --orange: #f47230; --yday: #a3a8ad; --focus: #1b64be;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0e1012; --card: #191919; --ink: #efefef; --ink2: #a2a6aa;
+    --grid: #303030; --axis: #4a4a4a; --line: rgba(255,255,255,.12);
+    --blue: #338ced; --orange: #e76624; --yday: #72777c; --focus: #84b9f3;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--page); color: var(--ink); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 880px; margin: 0 auto; padding: 20px 16px 48px; }
+h1 { font-size: 1.25rem; margin: 0 0 12px; }
+h2 { font-size: 1rem; margin: 0; }
+form { display: flex; gap: 8px; }
+input[type=text] { flex: 1; min-width: 0; font: inherit; padding: 10px 12px; border: 1px solid var(--axis); border-radius: 8px; background: var(--card); color: var(--ink); }
+button { font: inherit; padding: 10px 16px; border-radius: 8px; border: 1px solid var(--axis); background: var(--card); color: var(--ink); cursor: pointer; }
+button.primary { background: #1b64be; border-color: #1b64be; color: #fff; font-weight: 600; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+#status { margin: 12px 0 0; color: var(--ink2); }
+#choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+#results.busy { opacity: .5; }
+.head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; margin: 20px 0 12px; }
+.head h2 { font-size: 1.35rem; }
+.sub { color: var(--ink2); font-size: .875rem; margin: 2px 0 0; }
+#unit { padding: 6px 12px; font-size: .875rem; }
+.notice { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; margin: 0 0 12px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.card, .tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; }
+.tile { padding: 10px 12px; }
+.tile .k { color: var(--ink2); font-size: .8125rem; }
+.tile .v { font-size: 1.35rem; font-weight: 600; }
+.tile .d { font-size: .8125rem; color: var(--ink2); }
+.card { padding: 14px 14px 10px; margin-top: 12px; }
+.legend { display: flex; flex-wrap: wrap; gap: 2px 14px; font-size: .8125rem; color: var(--ink2); margin-top: 2px; }
+.legend i { display: inline-block; width: 16px; height: 0; border-top: 2px solid; margin-right: 6px; vertical-align: middle; }
+.legend i.dot { width: 8px; height: 8px; border: 0; border-radius: 50%; }
+.plot { position: relative; margin-top: 6px; touch-action: pan-y; }
+.plot svg { display: block; width: 100%; }
+.plot text { font-size: 11px; fill: var(--ink2); }
+.plot text.chip { fill: #fff; font-weight: 700; }
+.tip { position: absolute; top: 0; pointer-events: none; background: var(--card); border: 1px solid var(--axis); border-radius: 8px; padding: 6px 9px; font-size: .8125rem; white-space: nowrap; box-shadow: 0 2px 8px rgba(0,0,0,.18); z-index: 2; }
+.tip b { font-variant-numeric: tabular-nums; }
+.chip { display: inline-block; color: #fff; font-weight: 700; font-size: .75rem; padding: 2px 7px; border-radius: 5px; }
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-size: .875rem; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 6px 12px 6px 0; border-top: 1px solid var(--grid); white-space: nowrap; }
+th { color: var(--ink2); font-weight: 500; border-top: 0; }
+pre { font: .8125rem/1.6 ui-monospace, Menlo, Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0; }
+summary { cursor: pointer; font-weight: 600; padding: 2px 0; }
+footer { color: var(--ink2); font-size: .8125rem; margin-top: 20px; }
+a { color: inherit; }
+</style>
+</head>
+<body>
+<main>
+  <h1>METAR Explorer</h1>
+  <form id="form">
+    <input id="q" type="text" aria-label="City, state or ICAO" placeholder="City, ST or ICAO (Arvada, CO or KBJC)" autocomplete="off" autocapitalize="words" spellcheck="false">
+    <button class="primary">Search</button>
+  </form>
+  <p id="status" role="status">Enter a US city and state for the nearest METAR, or an ICAO for that exact station.</p>
+  <div id="choices"></div>
+
+  <div id="results" hidden>
+    <div class="head">
+      <div><h2 id="stn"></h2><p class="sub" id="stnsub"></p></div>
+      <button id="unit" type="button"></button>
+    </div>
+    <p class="notice" id="notice" hidden></p>
+    <div class="tiles" id="tiles"></div>
+
+    <section class="card"><h2>Temperature and dewpoint, 24 hours</h2><div class="legend" id="lgT"></div><div class="plot" id="pT"></div></section>
+    <section class="card"><h2>Altimeter, 24 hours (inHg)</h2><div class="legend" id="lgA"></div><div class="plot" id="pA"></div></section>
+    <section class="card"><h2>Wind, 24 hours (kt)</h2><div class="legend" id="lgW"></div><div class="plot" id="pW"></div></section>
+    <section class="card"><h2>Ceiling, 6 hours (ft AGL, log scale)</h2><div class="legend" id="lgC"></div><div class="plot" id="pC"></div><p class="sub" id="ceilNote"></p></section>
+
+    <section class="card" id="tafCard" hidden>
+      <h2>TAF</h2><p class="sub" id="tafSub"></p>
+      <div class="plot" id="pF"></div>
+      <div class="scroll"><table id="tafTable"></table></div>
+      <details><summary>Raw TAF</summary><pre id="tafRaw"></pre></details>
+    </section>
+    <p class="sub" id="tafNote" hidden></p>
+
+    <section class="card"><details><summary>Raw METARs, 24 hours</summary><pre id="raw"></pre></details></section>
+    <section class="card"><details><summary>Decoded table, 24 hours</summary><div class="scroll"><table id="table"></table></div></details></section>
+  </div>
+  <footer>METARs and TAFs: <a href="https://www.weather.gov/documentation/services-web-api">National Weather Service API</a>. City search: <a href="https://open-meteo.com/">Open-Meteo</a> and GeoNames (CC BY 4.0). Not for flight planning.</footer>
+</main>
+
+<script>
+"use strict";
+/* ---------- settings ---------- */
+const NWS = "https://api.weather.gov";
+const GEO = "https://geocoding-api.open-meteo.com/v1/search";
+const H = 3600e3;
+const STALE_H = 3;       // no METAR in this many hours = "no data", try the next station
+const MAX_TRIES = 10;    // how many nearby stations to try
+
+const STATES = {AL:"Alabama",AK:"Alaska",AZ:"Arizona",AR:"Arkansas",CA:"California",CO:"Colorado",CT:"Connecticut",DE:"Delaware",DC:"District of Columbia",FL:"Florida",GA:"Georgia",HI:"Hawaii",ID:"Idaho",IL:"Illinois",IN:"Indiana",IA:"Iowa",KS:"Kansas",KY:"Kentucky",LA:"Louisiana",ME:"Maine",MD:"Maryland",MA:"Massachusetts",MI:"Michigan",MN:"Minnesota",MS:"Mississippi",MO:"Missouri",MT:"Montana",NE:"Nebraska",NV:"Nevada",NH:"New Hampshire",NJ:"New Jersey",NM:"New Mexico",NY:"New York",NC:"North Carolina",ND:"North Dakota",OH:"Ohio",OK:"Oklahoma",OR:"Oregon",PA:"Pennsylvania",RI:"Rhode Island",SC:"South Carolina",SD:"South Dakota",TN:"Tennessee",TX:"Texas",UT:"Utah",VT:"Vermont",VA:"Virginia",WA:"Washington",WV:"West Virginia",WI:"Wisconsin",WY:"Wyoming"};
+const CAT_COLOR = {VFR:"#008a17", MVFR:"#2370cd", IFR:"#cf3031", LIFR:"#a3248a"};
+
+/* ---------- small helpers ---------- */
+const $ = id => document.getElementById(id);
+function el(tag, props = {}, ...kids) { const e = document.createElement(tag); Object.assign(e, props); e.append(...kids); return e; }
+function svg(tag, attrs = {}, text) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const pad = n => String(n).padStart(2, "0");
+const zulu = t => { const d = new Date(t); return pad(d.getUTCDate()) + "/" + pad(d.getUTCHours()) + pad(d.getUTCMinutes()) + "Z"; };
+const local = (t, o) => new Date(t).toLocaleString("en-US", Object.assign({timeZone: S.tz}, o));
+const localTime = t => local(t, {weekday: "short", hour: "numeric", minute: "2-digit", timeZoneName: "short"});
+const iso = t => new Date(t).toISOString().slice(0, 19) + "Z";
+const miles = (a, b) => {
+  const r = Math.PI / 180, s = Math.sin((b.lat - a.lat) * r / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin((b.lon - a.lon) * r / 2) ** 2;
+  return 3958.8 * 2 * Math.asin(Math.sqrt(s));
+};
+async function getJSON(url) {
+  const r = await fetch(url);
+  if (!r.ok) { const e = new Error("HTTP " + r.status); e.status = r.status; throw e; }
+  return r.json();
+}
+
+/* ---------- METAR decoding (from the raw text) ---------- */
+const WX = /^(\+|-|VC)?(MI|PR|BC|DR|BL|SH|TS|FZ)?(DZ|RA|SN|SG|IC|PL|GR|GS|UP|BR|FG|FU|VA|DU|SA|HZ|PY|PO|SQ|FC|SS|DS)*$/;
+const tempC = s => s ? (s[0] === "M" ? -s.slice(1) : +s) : null;
+function parseVis(tokens, i) {      // returns [statute miles, tokens used]
+  const frac = s => { const p = s.split("/"); return p.length === 2 ? p[0] / p[1] : +s; };
+  if (/^\d$/.test(tokens[i]) && /^\d\/\d{1,2}SM$/.test(tokens[i + 1] || "")) return [+tokens[i] + frac(tokens[i + 1].slice(0, -2)), 2];
+  const m = /^([MP])?(\d{1,2}(?:\/\d{1,2})?)SM$/.exec(tokens[i]);
+  return m ? [frac(m[2]) + (m[1] === "P" ? 0.01 : m[1] === "M" ? -0.01 : 0), 1] : null;
+}
+function parseBody(tokens) {        // shared by METAR and TAF
+  const o = {wdir: null, wspd: null, gust: null, vis: null, clouds: [], sky: false, wx: []};
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]; let m;
+    if ((m = /^(\d{3}|VRB)(\d{2,3})(?:G(\d{2,3}))?KT$/.exec(t))) { o.wdir = m[1] === "VRB" ? "VRB" : +m[1]; o.wspd = +m[2]; o.gust = m[3] ? +m[3] : null; }
+    else if ((m = parseVis(tokens, i))) { o.vis = m[0]; i += m[1] - 1; }
+    else if ((m = /^(FEW|SCT|BKN|OVC|VV)(\d{3})/.exec(t))) { o.clouds.push({amt: m[1], ft: +m[2] * 100}); o.sky = true; }
+    else if (/^(CLR|SKC|NSC|NCD)$/.test(t)) o.sky = true;
+    else if (/^WS\d{3}\//.test(t)) o.wx.push("LLWS");
+    else if (t === "NSW") o.wx.push("NSW");
+    else if (t.length > 1 && WX.test(t)) o.wx.push(t);
+  }
+  o.ceil = ceiling(o);
+  return o;
+}
+// ceiling: lowest BKN/OVC/VV. Infinity = sky reported, no ceiling. null = sky not reported.
+function ceiling(o) {
+  const c = o.clouds.filter(x => /BKN|OVC|VV/.test(x.amt)).map(x => x.ft);
+  return c.length ? Math.min(...c) : o.sky ? Infinity : null;
+}
+function category(ceil, vis) {
+  if (ceil == null && vis == null) return null;
+  const c = ceil ?? Infinity, v = vis ?? Infinity;
+  if (c < 500 || v < 1) return "LIFR";
+  if (c < 1000 || v < 3) return "IFR";
+  if (c <= 3000 || v <= 5) return "MVFR";
+  return ceil == null || vis == null ? null : "VFR";   // VFR needs both reported
+}
+function parseMetar(raw, t) {
+  const [body, rmk = ""] = raw.trim().split(/\sRMK\b/);
+  const tokens = body.split(/\s+/), o = parseBody(tokens);
+  Object.assign(o, {raw: raw.trim(), t, temp: null, dew: null, alt: null});
+  let m;
+  for (const k of tokens) {
+    if ((m = /^(M?\d{2})\/(M?\d{2})?$/.exec(k))) { o.temp = tempC(m[1]); o.dew = tempC(m[2]); }
+    if ((m = /^A(\d{4})$/.exec(k))) o.alt = m[1] / 100;
+  }
+  if ((m = /\bT([01])(\d{3})([01])(\d{3})\b/.exec(rmk))) {   // tenths of a degree from remarks
+    o.temp = (m[1] === "1" ? -1 : 1) * m[2] / 10; o.dew = (m[3] === "1" ? -1 : 1) * m[4] / 10;
+  }
+  o.cat = category(o.ceil, o.vis);
+  return o;
+}
+
+/* ---------- TAF decoding ---------- */
+function parseTaf(text, icao, issued) {
+  const at = text.search(new RegExp("\\b" + icao + "\\s+\\d{6}Z"));
+  if (at < 0) return null;
+  const body = text.slice(at).split("=")[0].trim();
+  const toks = body.split(/\s+/);
+  const when = (day, hr, min = 0) => {              // day-of-month closest to the issue time
+    const d = new Date(issued); let best = null;
+    for (const k of [-1, 0, 1]) {
+      const t = Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + k, day, hr, min);
+      if (best == null || Math.abs(t - issued) < Math.abs(best - issued)) best = t;
+    }
+    return best;
+  };
+  const range = s => { const m = /^(\d{2})(\d{2})\/(\d{2})(\d{2})$/.exec(s || ""); return m && [when(+m[1], +m[2]), when(+m[3], +m[4])]; };
+  const vi = toks.findIndex(range);
+  if (vi < 0) return null;
+  const [start, end] = range(toks[vi]);
+  const groups = [{type: "", from: start, to: end, toks: []}];
+  for (let i = vi + 1; i < toks.length; i++) {
+    const k = toks[i]; let m, r;
+    if ((m = /^FM(\d{2})(\d{2})(\d{2})$/.exec(k))) groups.push({type: "FM", from: when(+m[1], +m[2], +m[3]), to: end, toks: []});
+    else if (/^(TEMPO|BECMG)$/.test(k) && (r = range(toks[i + 1]))) { groups.push({type: k, from: r[0], to: r[1], toks: []}); i++; }
+    else if (/^PROB\d\d$/.test(k)) {
+      const tempo = toks[i + 1] === "TEMPO"; r = range(toks[i + 1 + tempo]);
+      if (r) { groups.push({type: k + (tempo ? " TEMPO" : ""), from: r[0], to: r[1], toks: []}); i += 1 + tempo; }
+    }
+    else groups[groups.length - 1].toks.push(k);
+  }
+  if (!groups.some(g => g.toks.length)) return null;
+  let base = null, prev = null;
+  for (const g of groups) {
+    Object.assign(g, parseBody(g.toks));
+    g.main = g.type === "" || g.type === "FM" || g.type === "BECMG";
+    // Change groups only list what changes, so fill gaps from the prevailing group for the category.
+    const inherit = g.type !== "" && g.type !== "FM" && base;
+    g.effCeil = g.ceil ?? (inherit ? base.effCeil : null);
+    g.effVis = g.vis ?? (inherit ? base.effVis : null);
+    g.cat = category(g.effCeil, g.effVis);
+    if (g.main) { if (prev) prev.to = g.from; prev = g; base = g; if (g.type === "BECMG") g.to = end; }
+  }
+  return {raw: body, start, end, groups};
+}
+
+/* ---------- finding a station ---------- */
+function splitPlace(q) {
+  const find = s => { s = s.trim().replace(/\./g, "").toLowerCase(); return Object.keys(STATES).find(k => k.toLowerCase() === s || STATES[k].toLowerCase() === s); };
+  if (q.includes(",")) {
+    const i = q.indexOf(","), st = q.slice(i + 1).trim();
+    const code = find(st.replace(/\s+\d{5}$/, ""));
+    if (st && !code) throw new Error("“" + st + "” isn’t a US state I recognize. Try something like Arvada, CO.");
+    return {city: q.slice(0, i).trim(), code};
+  }
+  const w = q.split(/\s+/);
+  for (let n = Math.min(3, w.length - 1); n > 0; n--) {
+    const code = find(w.slice(-n).join(" "));
+    if (code) return {city: w.slice(0, -n).join(" "), code};
+  }
+  return {city: q};
+}
+async function geocode(q) {
+  const {city, code} = splitPlace(q);
+  const url = GEO + "?name=" + encodeURIComponent(city) + "&count=100&countryCode=US&language=en&format=json";
+  let list = ((await getJSON(url)).results || []).filter(r => /^PPL/.test(r.feature_code) && r.admin1);
+  if (code) list = list.filter(r => r.admin1 === STATES[code] || (code === "DC" && /Washington/.test(r.admin1) && /Columbia|D\.?C/.test(r.admin1)));
+  const norm = s => s.toLowerCase().replace(/ d\.?c\.?$/, "").replace(/\bst\b\.?/g, "saint").replace(/\bft\b\.?/g, "fort").replace(/\bmt\b\.?/g, "mount").replace(/[^a-z0-9]/g, "");
+  const exact = list.filter(r => norm(r.name) === norm(city));
+  if (exact.length) list = exact;
+  list.sort((a, b) => (b.population || 0) - (a.population || 0));
+  const seen = new Set();
+  return list.map(r => ({lat: r.latitude, lon: r.longitude, name: r.name, st: Object.keys(STATES).find(k => STATES[k] === r.admin1) || r.admin1}))
+    .filter(p => { const k = p.name + "," + p.st; return !seen.has(k) && seen.add(k); });
+}
+const toStation = f => ({id: f.properties.stationIdentifier, name: f.properties.name, tz: f.properties.timeZone, lat: f.geometry.coordinates[1], lon: f.geometry.coordinates[0]});
+const isIcao = s => /^[KPT][A-Z0-9]{3}$/i.test(s);
+async function nearby(p) {
+  const c = n => String(+n.toFixed(4));
+  const j = await getJSON(NWS + "/points/" + c(p.lat) + "," + c(p.lon) + "/stations");
+  return j.features.map(toStation).filter(s => isIcao(s.id))
+    .map(s => Object.assign(s, {dist: miles(p, s)})).sort((a, b) => a.dist - b.dist);
+}
+async function getMetars(id, from, to) {
+  const j = await getJSON(NWS + "/stations/" + id + "/observations?start=" + iso(from) + "&end=" + iso(to) + "&limit=500");
+  // ASOS stations also return 5-minute records with no METAR text; skip those.
+  return j.features.filter(f => (f.properties.rawMessage || "").trim())
+    .map(f => parseMetar(f.properties.rawMessage, Date.parse(f.properties.timestamp)));
+}
+function mergeObs(...lists) {
+  const by = new Map();
+  for (const o of lists.flat()) if (!by.has(o.t) || /\bCOR\b/.test(o.raw)) by.set(o.t, o);
+  return [...by.values()].sort((a, b) => a.t - b.t);
+}
+async function getTaf(id) {
+  try {
+    const j = await getJSON(NWS + "/products/types/TAF/locations/" + id.slice(1) + "/latest");
+    const taf = parseTaf(j.productText || "", id, Date.parse(j.issuanceTime));
+    return taf && taf.end > Date.now() ? {taf} : {};
+  } catch (e) { return e.status === 404 || e.status === 500 ? {} : {error: true}; }   // the API answers 500 when a station has no TAF
+}
+
+/* ---------- search ---------- */
+let S = null, runId = 0;
+let unit = "F"; try { unit = localStorage.getItem("unit") || "F"; } catch (e) {}
+
+function say(msg) { $("status").textContent = msg; $("status").hidden = !msg; }
+
+async function search(q, place) {
+  q = q.trim(); if (!q) return;
+  const run = ++runId, current = () => run === runId;
+  $("q").value = q; $("choices").replaceChildren(); $("results").classList.add("busy"); say("Searching…");
+  try {
+    let list = null, asked = null;
+    if (!place && isIcao(q)) {
+      try { asked = toStation(await getJSON(NWS + "/stations/" + q.toUpperCase())); asked.dist = 0; }
+      catch (e) { if (e.status !== 404 && e.status !== 400) throw e; }
+      if (!current()) return;
+    }
+    if (!asked && !place) {
+      const found = await geocode(q);
+      if (!current()) return;
+      if (!found.length) throw new Error("No match for “" + q + "”. Try City, ST or a four-letter ICAO.");
+      if (found.length > 1) {
+        say("Which one?");
+        $("choices").replaceChildren(...found.slice(0, 10).map(p => el("button", {type: "button", textContent: p.name + ", " + p.st, onclick: () => search(p.name + ", " + p.st, p)})));
+        $("results").classList.remove("busy");
+        return;
+      }
+      place = found[0];
+    }
+    const now = Date.now(), skipped = []; let failure = null, answered = false;
+    let stn = null, recent = null;
+    const tryStation = async s => {
+      say("Checking " + s.id + "…");
+      let obs = [];
+      try { obs = await getMetars(s.id, now - 25 * H, now + H / 4); answered = true; } catch (e) { if (!e.status) throw e; failure = e; }
+      if (obs.some(o => now - o.t < STALE_H * H)) { stn = s; recent = obs; } else skipped.push(s.id);
+    };
+    if (asked) await tryStation(asked);
+    if (!stn && current()) {
+      list = (await nearby(asked || place)).filter(s => !asked || s.id !== asked.id).slice(0, MAX_TRIES);
+      for (const s of list) { if (stn || !current()) break; await tryStation(s); }
+    }
+    if (!current()) return;
+    if (!stn && failure && !answered) throw failure;
+    if (!stn) throw new Error("No METARs in the last " + STALE_H + " hours from the stations near “" + q + "”.");
+    say("Loading " + stn.id + "…");
+    const [older, taf] = await Promise.all([getMetars(stn.id, now - 49.5 * H, now - 25 * H).catch(() => []), getTaf(stn.id)]);
+    if (!current()) return;
+    S = {stn, tz: stn.tz || "UTC", now, obs: mergeObs(recent, older), taf: taf.taf, tafError: taf.error, skipped, asked, place};
+    try { const u = new URL(location); if (u.searchParams.get("q") !== q) { u.searchParams.set("q", q); history.pushState(null, "", u); } } catch (e) {}
+    document.title = stn.id + " · METAR Explorer";
+    say(""); $("results").hidden = false; render();
+  } catch (e) {
+    if (!current()) return;
+    say(e.status || e instanceof TypeError ? "Couldn’t reach the weather or city service" + (e.status ? " (" + e.message + ")" : "") + ". Try again in a minute." : e.message);
+    $("results").hidden = true; S = null;
+  }
+  $("results").classList.remove("busy");
+}
+
+/* ---------- formatting ---------- */
+const deg = c => unit === "F" ? c * 1.8 + 32 : c;
+const fmtT = c => c == null ? "–" : (unit === "F" ? Math.round(deg(c)) : +c.toFixed(1)) + "°" + unit;
+const fmtAlt = a => a == null ? "–" : a.toFixed(2);
+const fmtFt = f => f == null ? "–" : f === Infinity ? "None" : f.toLocaleString("en-US") + " ft";
+function fmtVis(v) {
+  if (v == null) return "–";
+  const near = Math.round(v * 16) / 16, over = v - near > 0.005, under = near - v > 0.005;
+  const whole = Math.floor(near), f = near - whole;
+  let s = String(whole);
+  if (f) { let n = f * 16, d = 16; while (n % 2 === 0) { n /= 2; d /= 2; } s = (whole ? whole + " " : "") + n + "/" + d; }
+  return (over ? ">" : under ? "<" : "") + s + " mi";
+}
+const fmtWind = o => o.wspd == null ? "–" : o.wspd === 0 ? "Calm" : (o.wdir === "VRB" ? "VRB" : String(o.wdir).padStart(3, "0") + "°") + " " + o.wspd + (o.gust ? "G" + o.gust : "") + " kt";
+const chip = c => { const e = el("span", {className: "chip", textContent: c}); e.style.background = CAT_COLOR[c]; return e; };
+const signed = (n, d) => { const s = Math.abs(n).toFixed(d); return +s === 0 ? "No change" : (n > 0 ? "▲ +" : "▼ −") + s; };
+
+// Observation closest to the same time yesterday (within 45 minutes) that has the field.
+function yesterday(o, key) {
+  let best = null;
+  for (const p of S.obs) {
+    const d = Math.abs(p.t - (o.t - 24 * H));
+    if (p[key] != null && d <= 0.75 * H && (!best || d < Math.abs(best.t - (o.t - 24 * H)))) best = p;
+  }
+  return best;
+}
+
+/* ---------- render ---------- */
+function render() {
+  const {stn, now, obs} = S, last = obs[obs.length - 1];
+  const day = obs.filter(o => o.t >= now - 24 * H), yday = obs.filter(o => o.t < now - 24 * H + H).map(o => ({...o, real: o.t, t: o.t + 24 * H}));
+  $("unit").textContent = "Show °" + (unit === "F" ? "C" : "F");
+  $("stn").textContent = stn.id + " · " + stn.name;
+  const age = Math.max(0, Math.round((now - last.t) / 60e3));
+  $("stnsub").textContent = (S.place ? stn.dist.toFixed(0) + " mi from " + S.place.name + ", " + S.place.st + " · " : "") +
+    "Observed " + zulu(last.t) + " (" + localTime(last.t) + "), " + (age < 60 ? age + " min" : Math.floor(age / 60) + " h " + age % 60 + " min") + " ago";
+  $("notice").hidden = !S.skipped.length;
+  if (S.skipped.length) $("notice").textContent = "No recent METARs from " + S.skipped.join(", ") + ", so this is the next closest station" + (S.asked ? " (" + stn.dist.toFixed(0) + " mi away)" : "") + ".";
+
+  const tile = (k, v, d) => el("div", {className: "tile"}, el("div", {className: "k", textContent: k}), el("div", {className: "v"}, v), el("div", {className: "d", textContent: d || ""}));
+  const change = (key, f) => { if (last[key] == null) return ""; const y = yesterday(last, key); return y ? f(last[key] - y[key]) + " from same time yesterday" : "No report from this time yesterday"; };
+  $("tiles").replaceChildren(
+    tile("Temperature", fmtT(last.temp), change("temp", d => { const s = signed(unit === "F" ? d * 1.8 : d, unit === "F" ? 0 : 1); return s === "No change" ? s : s + "°" + unit; })),
+    tile("Altimeter", last.alt == null ? "–" : fmtAlt(last.alt) + " inHg", change("alt", d => { const s = signed(d, 2); return s === "No change" ? s : s + " inHg (" + (d > 0 ? "+" : "−") + Math.abs(d * 33.8639).toFixed(1) + " hPa)"; })),
+    tile("Dewpoint", fmtT(last.dew), last.temp != null && last.dew != null ? "Spread " + (unit === "F" ? Math.round((last.temp - last.dew) * 1.8) : +(last.temp - last.dew).toFixed(1)) + "°" + unit : ""),
+    tile("Wind", fmtWind(last)),
+    tile("Ceiling", fmtFt(last.ceil), last.clouds.map(c => c.amt + " " + c.ft.toLocaleString("en-US")).join(", ")),
+    tile("Visibility", fmtVis(last.vis), last.wx.join(" ")),
+    tile("Flight category", last.cat ? chip(last.cat) : "–"));
+
+  drawCharts(day, yday);
+  drawTaf();
+
+  const newest = [...day].reverse();
+  $("raw").textContent = newest.map(o => o.raw).join("\n");
+  fillTable($("table"), ["Time", "Temp", "Dewpt", "Altimeter", "Wind", "Ceiling", "Vis", "Weather", "Cat"],
+    newest.map(o => [zulu(o.t), fmtT(o.temp), fmtT(o.dew), fmtAlt(o.alt), fmtWind(o), fmtFt(o.ceil), fmtVis(o.vis), o.wx.join(" ") || "–", o.cat ? chip(o.cat) : "–"]));
+}
+function fillTable(t, head, rows) {
+  t.replaceChildren(el("thead", {}, el("tr", {}, ...head.map(h => el("th", {textContent: h, scope: "col"})))),
+    el("tbody", {}, ...rows.map(r => el("tr", {}, ...r.map(c => el("td", {}, c))))));
+}
+
+/* ---------- charts ---------- */
+function legend(id, items) {
+  $(id).replaceChildren(...items.map(([name, color, dot]) => {
+    const i = el("i", {className: dot ? "dot" : ""}); i.style[dot ? "background" : "borderColor"] = color;
+    return el("span", {}, i, name);
+  }));
+}
+function niceTicks(lo, hi, n) {
+  const raw = (hi - lo) / n, p = 10 ** Math.floor(Math.log10(raw)), step = [1, 2, 5, 10].map(k => k * p).find(s => s >= raw * 0.999);
+  const out = []; for (let k = Math.floor(lo / step + 1e-6); k <= Math.ceil(hi / step - 1e-6); k++) out.push(+(k * step).toFixed(6));
+  return out;
+}
+/* c: {x0, x1, ticks, fmt, log, height, top, bottom, series:[{pts:[{t,v}], color, w, maxGap}], under, over, hover:[obs], rows(obs)} */
+function chart(id, c) {
+  const box = $(id), W = Math.max(280, box.clientWidth), top = c.top || 10, bot = c.bottom || 0, HT = (c.height || 170) + top + bot + 34;
+  const L = 46, R = 12, y1 = HT - 34 - bot, f = c.log ? Math.log10 : v => v;
+  const lo = f(c.ticks[0]), hi = f(c.ticks[c.ticks.length - 1]);
+  const X = t => L + (t - c.x0) / (c.x1 - c.x0) * (W - L - R), Y = v => y1 - (Math.min(hi, Math.max(lo, f(v))) - lo) / (hi - lo) * (y1 - top);
+  const g = svg("svg", {viewBox: `0 0 ${W} ${HT}`, height: HT, role: "img", "aria-label": c.label});
+  for (const v of c.ticks) {
+    g.append(svg("line", {x1: L, x2: W - R, y1: Y(v), y2: Y(v), stroke: "var(--grid)"}), svg("text", {x: L - 6, y: Y(v) + 4, "text-anchor": "end"}, c.fmt(v)));
+  }
+  timeAxis(g, c, X, HT - 34, W, c.x1 - c.x0 > 8 * H ? (W < 520 ? 6 : 3) : 1);
+  if (c.under) c.under(g, X, Y, y1, top);
+  for (const s of c.series) {
+    let d = "", prev = null, n = 0; const lone = [];
+    const flush = () => { if (n === 1) lone.push(prev); n = 0; };
+    for (const p of s.pts) {
+      if (p.t < c.x0 || p.t > c.x1) continue;
+      if (p.v == null || p.v === Infinity) { flush(); prev = null; continue; }
+      const join = prev && p.t - prev.t <= (s.maxGap || 2.1) * H;
+      if (!join) flush();
+      d += (join ? "L" : "M") + X(p.t).toFixed(1) + " " + Y(p.v).toFixed(1); prev = p; n++;
+    }
+    flush();
+    g.append(svg("path", {d: d || "M0 0", fill: "none", stroke: s.color, "stroke-width": s.w || 2, "stroke-linejoin": "round", "stroke-linecap": "round"}));
+    for (const p of s.dots ? s.pts.filter(p => p.v != null && p.v !== Infinity && p.t >= c.x0) : lone) g.append(svg("circle", {cx: X(p.t), cy: Y(p.v), r: 4, fill: s.color, stroke: "var(--card)", "stroke-width": 2}));
+  }
+  if (c.over) c.over(g, X, Y, y1, top);
+  const kids = [g];
+  if (c.hover && c.hover.length) kids.push(hoverLayer(box, g, c, X, W, top, HT - 34));
+  box.replaceChildren(...kids);
+}
+function timeAxis(g, c, X, y, W, stepH) {
+  g.append(svg("line", {x1: 46, x2: W - 12, y1: y, y2: y, stroke: "var(--axis)"}));
+  for (let t = Math.ceil(c.x0 / (stepH * H)) * stepH * H; t <= c.x1; t += stepH * H) {
+    const x = X(t), a = x > W - 30 ? "end" : "middle";
+    g.append(svg("line", {x1: x, x2: x, y1: y, y2: y + 4, stroke: "var(--axis)"}),
+      svg("text", {x: a === "end" ? W - 2 : x, y: y + 16, "text-anchor": a}, pad(new Date(t).getUTCHours()) + "Z"),
+      svg("text", {x: a === "end" ? W - 2 : x, y: y + 29, "text-anchor": a}, local(t, {hour: "numeric"})));
+  }
+}
+function hoverLayer(box, g, c, X, W, top, bottom) {
+  const line = svg("line", {y1: top, y2: bottom, stroke: "var(--ink2)", visibility: "hidden"}), tip = el("div", {className: "tip", hidden: true});
+  g.append(line);
+  let i = c.hover.length - 1;
+  const show = () => {
+    const o = c.hover[i], x = X(o.t);
+    line.setAttribute("x1", x); line.setAttribute("x2", x); line.setAttribute("visibility", "visible");
+    tip.replaceChildren(el("div", {textContent: zulu(o.t) + " · " + local(o.t, {hour: "numeric", minute: "2-digit"})}), ...c.rows(o).map(([k, v]) => el("div", {}, el("b", {textContent: v}), " " + k)));
+    tip.hidden = false;
+    tip.style.left = Math.max(0, x > W / 2 ? x - tip.offsetWidth - 10 : x + 10) + "px";
+  };
+  const hide = () => { tip.hidden = true; line.setAttribute("visibility", "hidden"); };
+  const move = e => {
+    const px = e.clientX - box.getBoundingClientRect().left;
+    i = c.hover.reduce((b, o, k) => Math.abs(X(o.t) - px) < Math.abs(X(c.hover[b].t) - px) ? k : b, 0); show();
+  };
+  box.onpointermove = move; box.onpointerdown = move; box.onpointerleave = hide; box.onfocus = show; box.onblur = hide;
+  box.tabIndex = 0;
+  box.onkeydown = e => { const d = {ArrowLeft: -1, ArrowRight: 1}[e.key]; if (d) { e.preventDefault(); i = Math.min(c.hover.length - 1, Math.max(0, i + d)); show(); } };
+  return tip;
+}
+// Standard Northern Hemisphere wind barb; staff points to where the wind comes from.
+function barb(x, y, dir, kt) {
+  const g = svg("g", {stroke: "var(--ink)", "stroke-width": 1.3, fill: "none"});
+  let n = Math.round(kt / 5) * 5;
+  if (kt === 0) { g.append(svg("circle", {cx: x, cy: y, r: 4})); return g; }
+  if (dir === "VRB") { const t = svg("text", {x, y: y + 4, "text-anchor": "middle", stroke: "none"}, "V"); g.append(t); return g; }
+  g.setAttribute("transform", `translate(${x} ${y}) rotate(${dir})`);
+  g.append(svg("circle", {r: 1.5, fill: "var(--ink)"}), svg("path", {d: "M0 0V-19"}));
+  let p = -19;
+  while (n >= 50) { g.append(svg("path", {d: `M0 ${p}L8 ${p + 2}L0 ${p + 4}Z`, fill: "var(--ink)"})); p += 5; n -= 50; }
+  while (n >= 10) { g.append(svg("path", {d: `M0 ${p}L8 ${p - 3}`})); p += 3.5; n -= 10; }
+  if (n >= 5) { if (p === -19) p += 3.5; g.append(svg("path", {d: `M0 ${p}L4 ${p - 1.5}`})); }
+  return g;
+}
+function catBlock(g, x0, x1, y, h, cat) {
+  if (x1 - x0 < 1) return;
+  g.append(svg("rect", {x: x0, y, width: Math.max(1, x1 - x0 - 2), height: h, fill: CAT_COLOR[cat], rx: 2}));
+  if (x1 - x0 > cat.length * 9 + 4) g.append(svg("text", {x: (x0 + x1) / 2 - 1, y: y + h / 2 + 4, "text-anchor": "middle", class: "chip"}, cat));
+}
+
+function drawCharts(day, yday) {
+  const {now} = S, x0 = now - 24 * H, x1 = now;
+  const pts = (list, k, f = v => v) => list.filter(o => o[k] != null).map(o => ({t: o.t, v: f(o[k])}));
+  const range = (arrs, min) => { const v = arrs.flat().map(p => p.v); let lo = Math.min(...v), hi = Math.max(...v); if (!v.length) { lo = 0; hi = 1; } if (hi - lo < min) { const m = (hi + lo) / 2; lo = m - min / 2; hi = m + min / 2; } return [lo, hi]; };
+
+  const T = pts(day, "temp", deg), D = pts(day, "dew", deg), Ty = pts(yday, "temp", deg);
+  legend("lgT", [["Temperature", "var(--orange)"], ["Dewpoint", "var(--blue)"], ["Temperature, day before", "var(--yday)"]]);
+  chart("pT", {label: "Temperature and dewpoint over 24 hours", x0, x1, ticks: niceTicks(...range([T, D, Ty], 8), 5), fmt: v => v + "°",
+    series: [{pts: Ty, color: "var(--yday)", w: 1.5}, {pts: D, color: "var(--blue)"}, {pts: T, color: "var(--orange)"}], hover: day,
+    rows: o => { const y = yesterday(o, "temp"); return [["temperature", fmtT(o.temp)], ["dewpoint", fmtT(o.dew)], ["temperature, day before", y ? fmtT(y.temp) : "–"]]; }});
+
+  const A = pts(day, "alt"), Ay = pts(yday, "alt");
+  legend("lgA", [["Altimeter", "var(--blue)"], ["Day before", "var(--yday)"]]);
+  chart("pA", {label: "Altimeter over 24 hours", x0, x1, ticks: niceTicks(...range([A, Ay], 0.2), 5), fmt: v => v.toFixed(2),
+    series: [{pts: Ay, color: "var(--yday)", w: 1.5}, {pts: A, color: "var(--blue)"}], hover: day,
+    rows: o => { const y = yesterday(o, "alt"); return [["inHg", fmtAlt(o.alt)], ["inHg, day before", y ? fmtAlt(y.alt) : "–"]]; }});
+
+  const Sp = pts(day, "wspd"), G = pts(day, "gust");
+  legend("lgW", [["Speed", "var(--blue)"], ["Gust", "var(--orange)", true]]);
+  chart("pW", {label: "Wind speed, gusts and barbs over 24 hours", x0, x1, top: 60, height: 130, ticks: niceTicks(0, Math.max(15, ...Sp.map(p => p.v), ...G.map(p => p.v)), 4), fmt: v => v,
+    series: [{pts: Sp, color: "var(--blue)"}], hover: day,
+    over: (g, X, Y) => {
+      for (const p of G) g.append(svg("circle", {cx: X(p.t), cy: Y(p.v), r: 4, fill: "var(--orange)", stroke: "var(--card)", "stroke-width": 1.5}));
+      let next = -Infinity;
+      for (const o of day) if (o.wspd != null && o.wdir != null && X(o.t) >= next) { g.append(barb(X(o.t), 27, o.wdir, o.wspd)); next = X(o.t) + 30; }
+    },
+    rows: o => [["", fmtWind(o)]]});
+
+  // Ceiling: last 6 hours
+  const c0 = now - 6 * H, six = day.filter(o => o.t >= c0), before = [...S.obs].reverse().find(o => o.t < c0 && c0 - o.t < 1.5 * H);
+  legend("lgC", [["Ceiling (BKN, OVC, VV)", "var(--blue)"], ["FEW or SCT layers", "var(--yday)", true]]);
+  chart("pC", {label: "Ceiling height over 6 hours", x0: c0, x1: now, log: true, height: 180, bottom: 30, ticks: [100, 500, 1000, 3000, 10000, 30000], fmt: v => v.toLocaleString("en-US"),
+    series: [{pts: six.map(o => ({t: o.t, v: o.ceil})), color: "var(--blue)", dots: true}], hover: six,
+    under: (g, X, Y) => { for (const o of six) for (const l of o.clouds) if (/FEW|SCT/.test(l.amt)) g.append(svg("circle", {cx: X(o.t), cy: Y(Math.max(100, l.ft)), r: 3, fill: "var(--yday)"})); },
+    over: (g, X, Y, y1) => {
+      const run = (before ? [before] : []).concat(six), blocks = [];
+      run.forEach((o, i) => {
+        if (!o.cat) return;
+        const a = Math.max(c0, o.t), b = Math.min(run[i + 1] ? run[i + 1].t : now, o.t + 1.5 * H, now), p = blocks[blocks.length - 1];
+        if (p && p.cat === o.cat && p.b === a) p.b = b; else blocks.push({a, b, cat: o.cat});
+      });
+      for (const k of blocks) catBlock(g, X(k.a), X(k.b), y1 + 8, 18, k.cat);
+    },
+    rows: o => [["ceiling", fmtFt(o.ceil)], ["visibility", fmtVis(o.vis)], ["", o.clouds.map(l => l.amt + " " + l.ft.toLocaleString("en-US")).join(", ") || (o.sky ? "No layers reported" : "Sky not reported")], ["", o.cat || "–"]]});
+  const has = six.some(o => o.ceil != null && o.ceil !== Infinity);
+  $("ceilNote").textContent = (!six.length ? "No METARs in the last 6 hours. " : !has ? "No ceiling reported in the last 6 hours. " : "Breaks in the line mean no ceiling. ") + "The strip shows flight category. Automated stations usually can’t see clouds above 12,000 ft.";
+}
+
+function drawTaf() {
+  const {taf, now} = S;
+  $("tafCard").hidden = !taf; $("tafNote").hidden = !!taf;
+  $("tafNote").textContent = S.tafError ? "The TAF couldn’t be loaded. Search again to retry." : "No current TAF for " + S.stn.id + ".";
+  if (!taf) return;
+  $("tafSub").textContent = "Valid " + zulu(taf.start) + " to " + zulu(taf.end) + ". Top row: prevailing category. Lower row: temporary or possible conditions.";
+  const box = $("pF"), W = Math.max(280, box.clientWidth), side = taf.groups.some(g => !g.main), HT = side ? 84 : 60;
+  const X = t => 46 + (t - taf.start) / (taf.end - taf.start) * (W - 58), g = svg("svg", {viewBox: `0 0 ${W} ${HT}`, height: HT, role: "img", "aria-label": "TAF flight category timeline"});
+  for (const k of taf.groups) if (k.cat) catBlock(g, X(Math.max(k.from, taf.start)), X(Math.min(k.to, taf.end)), k.main ? 2 : 26, 20, k.cat);
+  timeAxis(g, {x0: taf.start, x1: taf.end}, X, HT - 32, W, W < 520 ? 6 : 3);
+  if (now > taf.start && now < taf.end) g.append(svg("line", {x1: X(now), x2: X(now), y1: 0, y2: HT - 32, stroke: "var(--ink)", "stroke-width": 1.5}));
+  box.replaceChildren(g);
+  fillTable($("tafTable"), ["From", "Local", "Type", "Cat", "Wind", "Vis", "Ceiling", "Weather"], taf.groups.map(k => [
+    zulu(k.from) + (k.main ? "" : "–" + zulu(k.to)), local(k.from, {weekday: "short", hour: "numeric"}), k.type || "Initial", k.cat ? chip(k.cat) : "–", fmtWind(k), fmtVis(k.vis), fmtFt(k.ceil), k.wx.join(" ") || "–"]));
+  $("tafRaw").textContent = taf.raw.replace(/\s+(FM\d{6}|TEMPO|BECMG|PROB\d\d)/g, "\n  $1").replace(/(PROB\d\d)\n\s+TEMPO/g, "$1 TEMPO");
+}
+
+/* ---------- events ---------- */
+$("form").onsubmit = e => { e.preventDefault(); $("q").blur(); search($("q").value); };
+$("unit").onclick = () => { unit = unit === "F" ? "C" : "F"; try { localStorage.setItem("unit", unit); } catch (e) {} if (S) render(); };
+let rz, lastW = innerWidth;
+addEventListener("resize", () => { clearTimeout(rz); rz = setTimeout(() => { if (S && innerWidth !== lastW) { lastW = innerWidth; render(); } }, 150); });
+const fromUrl = () => { const q = new URLSearchParams(location.search).get("q"); if (q) search(q); };
+addEventListener("popstate", fromUrl);
+fromUrl();
+</script>
+</body>
+</html>
